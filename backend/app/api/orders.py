@@ -1,13 +1,23 @@
 
+import asyncio
 import hashlib
 import json
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload
 
-from app.db.database import get_db
+from app.db.database import SessionLocal, get_db
 from app.core.dependencies import get_current_user
+from app.core.geo import eta_minutes, user_location
+from app.core.guardrails import (
+    ensure_dish_allowed,
+    ensure_restaurant_open,
+    spending_warnings,
+)
+from app.core.simulator import ORDER_STATUSES, sync_status
 from app.core.security import (
     create_checkout_confirmation_token,
     verify_checkout_confirmation_token,
@@ -29,62 +39,10 @@ from app.schemas.order import (
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 
-ORDER_STATUSES = [
-    "placed",
-    "accepted",
-    "preparing",
-    "out_for_delivery",
-    "delivered",
-]
-
 def get_order_query(db: Session):
     return db.query(Order).options(
         joinedload(Order.items)
     )
-
-def validate_diet(diet: str, dish: Dish):
-    diet = (diet or "").strip().lower()
-    veg_type = (dish.veg_type or "").strip().lower()
-
-    if diet == "veg" and veg_type != "veg":
-        raise HTTPException(
-            status_code=400,
-            detail=f"{dish.name} does not meet your vegetarian preference."
-        )
-
-    if diet == "jain" and not dish.jain_friendly:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{dish.name} is not Jain-friendly."
-        )
-
-    if diet == "eggetarian" and veg_type not in ("veg", "egg"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{dish.name} does not meet your eggetarian preference."
-        )
-
-def validate_allergens(allergens: list, dish: Dish):
-    user_allergens = {
-        str(a).strip().lower()
-        for a in (allergens or [])
-    }
-
-    dish_allergens = {
-        str(a).strip().lower()
-        for a in (dish.allergens or [])
-    }
-
-    conflicts = user_allergens.intersection(dish_allergens)
-
-    if conflicts:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"{dish.name} contains an excluded allergen: "
-                f"{', '.join(sorted(conflicts))}"
-            )
-        )
 
 def get_active_cart(db: Session, user_id: int, lock: bool = False):
     query = db.query(Cart).filter(
@@ -150,37 +108,8 @@ def build_checkout_data(
     restaurant_id = next(iter(restaurant_ids))
     restaurant = db.get(Restaurant, restaurant_id)
 
-    if not restaurant:
-        raise HTTPException(
-            status_code=404,
-            detail="Restaurant not found."
-        )
-
-    if not restaurant.is_open:
-        raise HTTPException(
-            status_code=400,
-            detail="This restaurant is currently closed."
-        )
-
+    ensure_restaurant_open(restaurant)
     profile = current_user.profile or {}
-
-    diet = profile.get("diet", "")
-    allergens = profile.get("allergens", [])
-
-    try:
-        budget = min(
-            Decimal(str(profile.get("budget", 2000))),
-            Decimal("2000"),
-        )
-
-        if not budget.is_finite() or budget < 0:
-            raise ValueError("Invalid budget")
-
-    except Exception:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid budget in user profile."
-        )
 
     total = Decimal("0.00")
     preview_items = []
@@ -189,8 +118,7 @@ def build_checkout_data(
     for cart_item in cart_items:
         dish = cart_item.dish
 
-        validate_diet(diet, dish)
-        validate_allergens(allergens, dish)
+        ensure_dish_allowed(profile, dish)
 
         if cart_item.quantity <= 0:
             raise HTTPException(
@@ -225,15 +153,6 @@ def build_checkout_data(
             "unit_price": str(unit_price),
         })
 
-    if total > budget:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Order total ₹{total} exceeds "
-                f"your budget of ₹{budget}."
-            )
-        )
-
     fingerprint_data = {
         "cart_id": cart.id,
         "restaurant_id": restaurant_id,
@@ -254,7 +173,13 @@ def build_checkout_data(
         "restaurant_name": restaurant.name,
         "items": preview_items,
         "total_amount": total,
-        "budget": budget,
+        "budget": profile.get("budget"),
+        "warnings": spending_warnings(profile, total),
+        "eta_minutes": eta_minutes(
+            max(item.dish.prep_minutes for item in cart_items),
+            restaurant,
+            user_location(profile),
+        ),
         "fingerprint": fingerprint,
     }
 
@@ -281,6 +206,7 @@ def prepare_checkout(
             user_id=current_user.id,
             cart_id=cart.id,
             fingerprint=checkout_data["fingerprint"],
+            address=request.delivery_address.strip(),
         )
 
         db.rollback()
@@ -292,7 +218,10 @@ def prepare_checkout(
             "delivery_address": request.delivery_address.strip(),
             "items": checkout_data["items"],
             "total_amount": str(checkout_data["total_amount"]),
-            "budget": str(checkout_data["budget"]),
+            "budget": checkout_data["budget"],
+            "eta_minutes": checkout_data["eta_minutes"],
+            "warnings": checkout_data["warnings"],
+            "needs_second_confirmation": bool(checkout_data["warnings"]),
             "currency": "INR",
             "confirmation_expires_in_minutes": 5,
             "confirmation_token": confirmation_token,
@@ -349,6 +278,24 @@ def checkout(
                 )
             )
 
+        # Above ₹2,000 or the user's budget, the first yes is not enough.
+        if checkout_data["warnings"] and valid_token.get("level", 1) < 2:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "second_confirmation_required",
+                    "message": " ".join(checkout_data["warnings"])
+                    + " Ask the user to confirm again. No order has been placed.",
+                    "confirmation_token": create_checkout_confirmation_token(
+                        user_id=current_user.id,
+                        cart_id=cart.id,
+                        fingerprint=checkout_data["fingerprint"],
+                        address=request.delivery_address.strip(),
+                        level=2,
+                    ),
+                },
+            )
+
         order_items = [
             OrderItem(
                 dish_id=item["dish_id"],
@@ -393,12 +340,15 @@ def list_orders(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return (
+    orders = (
         get_order_query(db)
         .filter(Order.user_id == current_user.id)
         .order_by(Order.created_at.desc())
         .all()
     )
+    if any([sync_status(order) for order in orders]):
+        db.commit()
+    return orders
 
 @router.get("/{order_id}", response_model=OrderResponse)
 def get_order(
@@ -421,7 +371,44 @@ def get_order(
             detail="Order not found."
         )
 
+    if sync_status(order):
+        db.commit()
+
     return order
+
+@router.get("/{order_id}/events")
+async def order_events(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Server-sent events with the order each time its status changes."""
+    user_id = current_user.id
+    get_order(order_id, db, current_user)
+    db.close()
+
+    def read() -> OrderResponse:
+        with SessionLocal() as session:
+            return OrderResponse.model_validate(
+                get_order(order_id, session, session.get(User, user_id))
+            )
+
+    async def events():
+        last = None
+        while last not in ("DELIVERED", "CANCELLED"):
+            order = await run_in_threadpool(read)
+            if order.status != last:
+                last = order.status
+                yield f"data: {order.model_dump_json()}\n\n"
+            else:
+                yield ": waiting\n\n"
+            await asyncio.sleep(3)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 @router.post(
     "/{order_id}/advance",

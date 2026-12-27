@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models import User
-from app.core.security import JWT_SECRET, JWT_ALGORITHM
+from app.core.security import decode_access_token
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -27,13 +27,7 @@ def get_current_user(
         raise unauthorized
 
     try:
-        payload = jwt.decode(
-            credentials.credentials,
-            JWT_SECRET,
-            algorithms=[JWT_ALGORITHM],
-        )
-
-        user_id = int(payload["sub"])
+        user_id = decode_access_token(credentials.credentials)
 
     except (jwt.InvalidTokenError, ValueError, KeyError):
         raise unauthorized

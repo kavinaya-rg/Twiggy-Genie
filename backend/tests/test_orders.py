@@ -54,7 +54,7 @@ def test_checkout_creates_order(
 ):
     order = create_test_order(client, auth_headers)
 
-    assert order["status"] == "placed"
+    assert order["status"] == "PLACED"
     assert order["total_amount"] == "342.00"
     assert order["items"][0]["quantity"] == 3
 
@@ -96,10 +96,10 @@ def test_complete_order_lifecycle(
     order_id = order["id"]
 
     expected_statuses = [
-        "accepted",
-        "preparing",
-        "out_for_delivery",
-        "delivered",
+        "ACCEPTED",
+        "PREPARING",
+        "OUT_FOR_DELIVERY",
+        "DELIVERED",
     ]
 
     for expected_status in expected_statuses:

@@ -36,14 +36,17 @@ def verify_password(
     )
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(
+    user_id: int,
+    minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES,
+) -> str:
     now = datetime.now(timezone.utc)
 
     payload = {
         "sub": str(user_id),
         "iat": now,
         "exp": now + timedelta(
-            minutes=ACCESS_TOKEN_EXPIRE_MINUTES
+            minutes=minutes
         ),
     }
 
@@ -54,10 +57,20 @@ def create_access_token(user_id: int) -> str:
     )
 
 
+def decode_access_token(token: str) -> int:
+    """User id from a login token. Checkout tokens are not accepted as logins."""
+    payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    if payload.get("purpose"):
+        raise InvalidTokenError("Not an access token")
+    return int(payload["sub"])
+
+
 def create_checkout_confirmation_token(
     user_id: int,
     cart_id: int,
     fingerprint: str,
+    address: str = "",
+    level: int = 1,
 ) -> str:
     now = datetime.now(timezone.utc)
 
@@ -66,6 +79,8 @@ def create_checkout_confirmation_token(
         "purpose": "checkout_confirmation",
         "cart_id": cart_id,
         "fingerprint": fingerprint,
+        "address": address,
+        "level": level,
         "iat": now,
         "exp": now + timedelta(
             minutes=CHECKOUT_TOKEN_EXPIRE_MINUTES
@@ -79,25 +94,27 @@ def create_checkout_confirmation_token(
     )
 
 
+def read_checkout_confirmation_token(token: str) -> dict | None:
+    """Payload of a signed, unexpired checkout token, otherwise None."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except InvalidTokenError:
+        return None
+    return payload if payload.get("purpose") == "checkout_confirmation" else None
+
+
 def verify_checkout_confirmation_token(
     token: str,
     user_id: int,
     cart_id: int,
     fingerprint: str,
-) -> bool:
-    try:
-        payload = jwt.decode(
-            token,
-            JWT_SECRET,
-            algorithms=[JWT_ALGORITHM],
-        )
-
-        return (
-            payload.get("sub") == str(user_id)
-            and payload.get("purpose") == "checkout_confirmation"
-            and payload.get("cart_id") == cart_id
-            and payload.get("fingerprint") == fingerprint
-        )
-
-    except InvalidTokenError:
-        return False
+) -> dict | None:
+    payload = read_checkout_confirmation_token(token)
+    if (
+        payload
+        and payload.get("sub") == str(user_id)
+        and payload.get("cart_id") == cart_id
+        and payload.get("fingerprint") == fingerprint
+    ):
+        return payload
+    return None

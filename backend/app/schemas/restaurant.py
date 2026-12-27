@@ -1,5 +1,5 @@
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class RestaurantResponse(BaseModel):
@@ -15,5 +15,4 @@ class RestaurantResponse(BaseModel):
     is_open: bool
     price_band: int
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

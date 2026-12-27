@@ -1,8 +1,9 @@
-
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class DishResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     restaurant_id: str
     name: str
@@ -14,5 +15,10 @@ class DishResponse(BaseModel):
     prep_minutes: int
     rating: float
 
-    class Config:
-        from_attributes = True
+
+class DishSearchResponse(DishResponse):
+    restaurant_name: str
+    city: str
+    cuisine: str
+    is_open: bool
+    eta_minutes: int | None = None

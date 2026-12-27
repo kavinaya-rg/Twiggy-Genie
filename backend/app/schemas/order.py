@@ -2,7 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 class CheckoutRequest(BaseModel):
     delivery_address: str = Field(
@@ -41,3 +41,8 @@ class OrderResponse(BaseModel):
     delivery_address: str
     created_at: datetime
     items: list[OrderItemResponse]
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def upper_status(cls, value):
+        return str(value).upper()

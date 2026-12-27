@@ -30,7 +30,10 @@ def create_evaluation_token(
         email=f"eval-{unique_id}@twiggy.com",
         password_hash=hash_password(secrets.token_urlsafe(32)),
         is_active=True,
-        profile=profile.model_dump(),
+        profile={
+            **profile.model_dump(),
+            "address": f"Test address, {profile.city}",
+        },
     )
 
     db.add(user)
@@ -42,7 +45,7 @@ def create_evaluation_token(
         db.rollback()
         raise
 
-    token = create_access_token(user.id)
+    token = create_access_token(user.id, minutes=24 * 60)
 
     return {
         "token": token

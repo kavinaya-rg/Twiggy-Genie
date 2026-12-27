@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, joinedload
 
 from app.db.database import get_db
-from app.models import Cart, CartItem, Dish, User
+from app.models import Cart, CartItem, Dish, Restaurant, User
 from app.schemas.cart import (
     AddCartItemRequest,
     UpdateCartItemRequest,
@@ -13,6 +13,7 @@ from app.schemas.cart import (
     CartItemResponse,
 )
 from app.core.dependencies import get_current_user
+from app.core.guardrails import ensure_dish_allowed, ensure_restaurant_open
 
 router = APIRouter(prefix="/carts", tags=["Shopping Cart"])
 
@@ -90,6 +91,9 @@ def add_to_cart(
 
     if not dish:
         raise HTTPException(404, "Dish not found")
+
+    ensure_restaurant_open(db.get(Restaurant, dish.restaurant_id))
+    ensure_dish_allowed(current_user.profile, dish)
 
     if cart.items:
         restaurant_ids = {

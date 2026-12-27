@@ -34,9 +34,9 @@ async def connect_mcp(access_token: str, server_url: str):
 
 def decode_tool_result(result):
     if result.is_error:
-        raise RuntimeError(
-            f"MCP tool execution failed: {result.content}"
-        )
+        text = " ".join(getattr(item, "text", "") or "" for item in result.content)
+        # The reason (closed, allergen, not found) lets Genie explain and recover.
+        return {"error": text.split(": ", 1)[-1] or "The requested operation failed."}
 
     if result.structured_content:
         return result.structured_content
