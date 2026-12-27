@@ -42,6 +42,35 @@ def test_genie_waits_out_a_rate_limit(monkeypatch):
     assert len(calls) == 3
 
 
+def test_genie_answers_when_it_runs_out_of_searches(monkeypatch):
+    modes = []
+
+    @asynccontextmanager
+    async def connect(*_):
+        async def list_tools():
+            return SimpleNamespace(tools=[])
+        yield SimpleNamespace(list_tools=list_tools)
+
+    async def generate(config, **_):
+        async def chunks():
+            if config.tool_config:
+                modes.append(config.tool_config.function_calling_config.mode)
+                part = types.Part.from_text(text="Nothing matches.")
+            else:
+                part = types.Part.from_function_call(name="search_dishes", args={})
+            content = types.Content(role="model", parts=[part])
+            yield types.GenerateContentResponse(candidates=[types.Candidate(content=content)])
+        return chunks()
+
+    models = SimpleNamespace(generate_content_stream=generate)
+    monkeypatch.setattr(service, "connect_mcp", connect)
+    monkeypatch.setattr(service, "get_gemini_client", lambda: SimpleNamespace(aio=SimpleNamespace(models=models)))
+    answer = asyncio.run(service.run_agent("hi", [], "token", {}))
+    assert answer["reply"] == "Nothing matches."
+    assert answer["usage"]["model_calls"] == service.MAX_ROUNDS
+    assert len(modes) == 1
+
+
 def test_genie_gives_up_after_retries(monkeypatch):
     fake_genie(monkeypatch, rate_limits=9)
     with pytest.raises(RuntimeError):

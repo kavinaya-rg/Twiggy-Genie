@@ -162,7 +162,12 @@ async def _agent_loop(message, history, access_token, profile, emit) -> None:
             types.Content(role="user", parts=[types.Part.from_text(text=message)])
         )
 
-        for _ in range(MAX_ROUNDS):
+        for round_number in range(MAX_ROUNDS):
+            if round_number == MAX_ROUNDS - 1:
+                # Out of searches: answer from what was found instead of giving up.
+                config.tool_config = types.ToolConfig(
+                    function_calling_config=types.FunctionCallingConfig(mode="NONE")
+                )
             usage["model_calls"] += 1
             parts, metadata = [], None
             for attempt in range(RATE_LIMIT_RETRIES + 1):

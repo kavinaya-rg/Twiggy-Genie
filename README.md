@@ -82,4 +82,22 @@ The last two create throwaway users, so point the server at a test database.
 
 `evals/run_evals.py` runs the 40 sample intents end to end with a scripted customer. It checks carts, previews and orders against the dataset files, not against what Genie says.
 
-<!-- EVAL_RESULTS -->
+Run on 27 December 2026, all 40 intents, `gemini-3.5-flash-lite` on the free plan:
+
+| Measure | Result |
+|---|---|
+| Task success | 35/40 |
+| Constraint violations (diet, allergen, price, ordering without a yes) | 0 |
+| Tool calls per task | 6.5 |
+| Reply time | 8.6 s median, 14.7 s at the 95th percentile |
+| Cost per task | about $0.007, at $0.30 in and $2.50 out per 1M tokens |
+
+Token, tool-call and cost averages include the unfinished tasks below, so they are slightly low. Prices are from third-party listings. Reply time leaves out waiting for the rate limit.
+
+The five failures:
+
+- **#38, #39, #40:** the Gemini free plan's 500 requests a day ran out, so Genie never finished. These need a rerun.
+- **#20, dessert under ₹150 in Mumbai:** the dataset has no nut-free vegetarian dessert there. Genie said so, which is right, but the script expects an order and counts it as a failure.
+- **#34, the same request in Hyderabad:** no such dessert there either, but Genie kept searching until it hit its limit and gave no useful answer. Since then, its last step has to be an answer. A unit test covers this, but it has not been rerun with the live model.
+
+Full transcripts are in `backend/evals/results.json`.
